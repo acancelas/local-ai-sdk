@@ -1,31 +1,20 @@
 # Local AI SDK
 
-Version 0.1.0 — experimental developer preview. Shared contract for Local AI by Alejandro Cancelas.
+Version 0.2.0, experimental developer preview. Optional client and module contract for [Local AI Harness](https://github.com/acancelas/local-ai-harness). The core itself does not depend on this repository. No npm dependencies; Node.js 22+.
 
-Node.js 22+; no npm dependencies. Clone as a sibling of the harness and modules. This is a source-checkout workflow, not an npm registry package. All modules are trusted local code; a manifest is **not** a sandbox.
-
-```sh
-git clone https://github.com/acancelas/local-ai-sdk.git
-cd local-ai-sdk
-node --test
-```
-
-## API
-
-- `validateModel(name)`: explicit local model tag (cloud-named tags rejected).
-- `validateMessages(messages)`: text messages, bounded length, roles system/user/assistant.
-- `validateManifest(manifest)`: version 0.1.0 contract and declared capabilities.
-- `createClient(token)`: client for the harness on 127.0.0.1:4178. Read the current session token in the harness terminal and set LOCAL_AI_TOKEN in your own shell. Never commit it.
-- `requestLocal`: direct HTTP to fixed loopback ports and known paths; no external endpoint or redirect support.
+Clone next to the CLI module checkout. Run `node --test`. Use the session token printed by a native harness in a trusted local shell, never in Git or a shared terminal.
 
 ```js
 import { createClient } from "../local-ai-sdk/index.mjs";
 const ai = createClient();
-console.log(await ai.models());
-const result = await ai.chat("qwen3:4b", [{role:"user",content:"Summarise this synthetic example."}]);
+const result = await ai.chat(undefined, [{role:"user",content:"Summarise this synthetic example."}]);
 console.log(result.content);
 ```
 
-See [harness](https://github.com/acancelas/local-ai-harness) and [chat example](https://github.com/acancelas/local-ai-module-chat). Version manifests are descriptive; no automatic installation or enforcement. The host OS must enforce access/egress policies. No credentials, real client data, or model weights belong in this repository.
+Undefined model selects the active registered GGUF; explicit IDs are chosen by the operator (e.g. qwen3-4b-q4), not Ollama tags. The SDK performs HTTP only to 127.0.0.1:4178. Use `infer({messages,schema,modelSha256,temperature,maxTokens,seed})` for structured requests. The harness independently validates the supported schema subset and output. A module remains responsible for task-specific correctness.
 
-Licensing: Apache-2.0 proposed for original source, pending explicit owner approval; no open-source license grant has been applied by this initial commit. Dependencies and model weights keep their own terms.
+The optional `createServiceClient(keyFile)` is server-side only, for a trusted Docker network with service DNS local-ai-harness and a separate key file. It has no model-list endpoint; use status to identify the active model. `configuredClient()` selects it only if LOCAL_AI_SERVICE_KEY_FILE is explicitly set. No generic remote URL, redirects or fallback.
+
+Browser modules use same-origin fetch directly and the token injected into their manifest-declared HTML; never expose service credentials in browser code. See [module contract](https://github.com/acancelas/local-ai-harness/blob/main/docs/modules.md). The schema describes metadata; the core performs additional checks (safe paths, actual assets, hashes). A manifest is not a sandbox.
+
+Breaking changes from 0.1.0: no Ollama tag dependency, no fixed list of module capabilities, no hardcoded module lookup. Use matching 0.2.0 core and module versions. Apache-2.0 is a proposed license pending owner approval; upstream terms are independent.

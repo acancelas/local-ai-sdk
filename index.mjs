@@ -1,53 +1,60 @@
 import http from "node:http";
-export const API_VERSION = "0.1.0";
-export const HARNESS_PORT = 4178;
-export const MAX_BODY = 128 * 1024;
-export const MAX_TEXT = 24000;
-
-export function validateModel(model) {
-  if (typeof model !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}:[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$/.test(model) || /cloud/i.test(model)) throw new Error("Use an explicitly tagged local model, not a cloud model.");
-  return model;
+import { readFileSync } from "node:fs";
+export const API_VERSION="0.2.0";
+export const HARNESS_PORT=4178;
+export const MAX_BODY=256*1024;
+export const MAX_TEXT=50000;
+const assert=(ok,code)=>{if(!ok)throw new Error(code);};
+export function validateModel(model){
+ assert(typeof model==="string"&&/^[a-z0-9][a-z0-9._-]{0,100}$/.test(model)&&!["__proto__","constructor","prototype"].includes(model),"Expected a registered Local AI model ID.");
+ return model;
 }
-export function validateMessages(messages) {
-  if (!Array.isArray(messages) || messages.length < 1 || messages.length > 40) throw new Error("Expected 1–40 messages.");
-  let length = 0;
-  const clean = messages.map(m => {
-    if (!m || !["system","user","assistant"].includes(m.role) || typeof m.content !== "string" || !m.content.trim()) throw new Error("Invalid message.");
-    length += m.content.length;
-    return { role:m.role, content:m.content };
+export function validateMessages(messages){
+ assert(Array.isArray(messages)&&messages.length>=1&&messages.length<=40,"Expected 1–40 messages.");
+ let length=0;
+ const clean=messages.map(m=>{assert(m&&["system","user","assistant"].includes(m.role)&&typeof m.content==="string"&&m.content.trim(),"Invalid message.");length+=m.content.length;return {role:m.role,content:m.content};});
+ assert(length<=MAX_TEXT&&clean.at(-1).role==="user","Message limit exceeded or last role is not user.");return clean;
+}
+function request({host,headers,path,body,timeout=300000}){
+ const data=body===undefined?undefined:JSON.stringify(body);
+ assert(!data||Buffer.byteLength(data)<=MAX_BODY,"Request too large.");
+ return new Promise((resolve,reject)=>{
+  const req=http.request({hostname:host,port:HARNESS_PORT,path,method:data?"POST":"GET",agent:false,headers:{Accept:"application/json",...headers,...(data?{"Content-Type":"application/json","Content-Length":Buffer.byteLength(data)}:{})}},res=>{
+   let bytes=0;const chunks=[];res.on("data",b=>{bytes+=b.length;if(bytes>2*1024*1024)res.destroy(new Error("Response too large."));else chunks.push(b);});res.on("error",reject);
+   res.on("end",()=>{let value;try{value=JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{return reject(new Error("Invalid local response."));}
+    if(res.statusCode<200||res.statusCode>=300)return reject(new Error(typeof value.error==="string"?value.error:"LOCAL_HTTP_"+res.statusCode));resolve(value);});
   });
-  if (length > MAX_TEXT || clean.at(-1).role !== "user") throw new Error("Reduce message length; last message must be from the user.");
-  return clean;
+  const timer=setTimeout(()=>req.destroy(new Error("Local request timed out.")),timeout);req.on("close",()=>clearTimeout(timer));req.on("error",reject);req.end(data);
+ });
 }
-export function validateManifest(m) {
-  if (!m || !/^[a-z0-9]+(?:[.-][a-z0-9]+)+$/.test(m.id || "") || typeof m.name !== "string" || !m.name.trim() || m.apiVersion !== API_VERSION || !/^\d+\.\d+\.\d+$/.test(m.version || "") || m.permissions?.network !== false || !Array.isArray(m.capabilities) || m.capabilities.some(c => !["chat","transcription","synthetic-document-demo"].includes(c))) throw new Error("Invalid or incompatible module manifest.");
-  return m;
+function prepare(input){
+ assert(input&&typeof input==="object","Expected an inference request.");
+ const {model,modelSha256,messages,schema,temperature,maxTokens,seed}=input;
+ if(modelSha256!==undefined)assert(typeof modelSha256==="string"&&/^[a-f0-9]{64}$/.test(modelSha256),"Invalid model SHA-256.");
+ return {messages:validateMessages(messages),...(model===undefined?{}:{model:validateModel(model)}),...(modelSha256===undefined?{}:{modelSha256}),...(schema===undefined?{}:{schema}),...(temperature===undefined?{}:{temperature}),...(maxTokens===undefined?{}:{maxTokens}),...(seed===undefined?{}:{seed})};
 }
-// Only known local endpoints; direct HTTP, no redirects or environment proxy.
-export function requestLocal(port, path, { method="GET", body, token, timeout=180000 }={}) {
-  if (![11434,HARNESS_PORT].includes(port) || !["/api/tags","/api/chat","/api/models","/api/status"].includes(path)) throw new Error("Unsupported endpoint.");
-  const data = body === undefined ? undefined : JSON.stringify(body);
-  if (data && Buffer.byteLength(data) > MAX_BODY) throw new Error("Request too large.");
-  return new Promise((resolve,reject) => {
-    const headers = { Accept:"application/json", ...(token?{"X-Local-AI-Token":token}:{}), ...(data?{"Content-Type":"application/json","Content-Length":Buffer.byteLength(data)}:{}) };
-    const req=http.request({hostname:"127.0.0.1",port,path,method,headers,agent:false},res=>{
-      const chunks=[]; let bytes=0;
-      res.on("data",chunk=>{bytes+=chunk.length;if(bytes>2*1024*1024)res.destroy(new Error("Response too large."));else chunks.push(chunk);});
-      res.on("error",reject);
-      res.on("end",()=>{
-        if (res.statusCode < 200 || res.statusCode >= 300) return reject(new Error("Local service returned HTTP " + res.statusCode + "."));
-        try {resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));} catch {reject(new Error("Invalid local service response."));}
-      });
-    });
-    const timer=setTimeout(()=>req.destroy(new Error("Local request timed out.")),timeout);
-    req.on("close",()=>clearTimeout(timer));req.on("error",reject);
-    req.end(data);
-  });
+function client(host,headers,prefix,{service=false,transport=request}={}){
+ const call=(path,body)=>transport({host,headers,path,body});
+ const infer=input=>call(prefix+"/infer",prepare(input));
+ return Object.freeze({
+  status:()=>call(prefix+"/status"),
+  ...(service?{}:{models:()=>call("/api/models")}),
+  infer,
+  chat:(model,messages,options={})=>infer({...options,model,messages})
+ });
 }
-export function createClient(token=process.env.LOCAL_AI_TOKEN) {
-  if (!/^[a-f0-9]{64}$/.test(token || "")) throw new Error("Set LOCAL_AI_TOKEN to the current harness session token.");
-  return Object.freeze({
-    models:()=>requestLocal(HARNESS_PORT,"/api/models",{token}),
-    chat:(model,messages)=>requestLocal(HARNESS_PORT,"/api/chat",{method:"POST",token,body:{model:validateModel(model),messages:validateMessages(messages)}})
-  });
+// Normal native install, fixed loopback only. No arbitrary URL or cloud fallback.
+export function createClient(token=process.env.LOCAL_AI_TOKEN,{transport=request}={}){
+ assert(typeof token==="string"&&/^[a-f0-9]{64}$/.test(token),"Set LOCAL_AI_TOKEN to the current native harness session token.");
+ return client("127.0.0.1",{"X-Local-AI-Token":token},"/api",{transport});
+}
+// Explicit server-side use within the trusted internal Docker network only.
+// The key file is never sent to or embedded in browser code.
+export function createServiceClient(keyFile=process.env.LOCAL_AI_SERVICE_KEY_FILE,{transport=request}={}){
+ assert(typeof keyFile==="string"&&keyFile.length>0,"Set LOCAL_AI_SERVICE_KEY_FILE.");
+ const key=readFileSync(keyFile,"utf8").trim();assert(/^[a-f0-9]{64}$/.test(key),"Invalid internal service key.");
+ return client("local-ai-harness",{Authorization:"Bearer "+key},"/api/service",{service:true,transport});
+}
+export function configuredClient(){
+ return process.env.LOCAL_AI_SERVICE_KEY_FILE?createServiceClient():createClient();
 }
