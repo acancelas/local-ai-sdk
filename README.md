@@ -18,3 +18,7 @@ The optional `createServiceClient(keyFile)` is server-side only, for a trusted D
 Browser modules use same-origin fetch directly and the token injected into their manifest-declared HTML; never expose service credentials in browser code. See [module contract](https://github.com/acancelas/local-ai-harness/blob/main/docs/modules.md). The schema describes metadata; the core performs additional checks (safe paths, actual assets, hashes). A manifest is not a sandbox.
 
 Breaking changes from 0.1.0: no Ollama tag dependency, no fixed list of module capabilities, no hardcoded module lookup. Use matching 0.2.0 core and module versions. Apache-2.0 is a proposed license pending owner approval; upstream terms are independent.
+
+## Optional browser connector (web-v1)
+
+Import `createBrowserConnector` from `browser.mjs` into an authorized HTTPS application. Use only after the matching Harness connector is reviewed and enabled locally. Trigger health/pair from a user click; retain the client only in memory. Display the returned code, then let the user approve the requested scopes in local Explorer and explicitly claim. No internal Harness key, cookie, arbitrary endpoint or automatic fallback. Call disconnect when leaving a business context; if unreachable, revoke locally or wait for expiry. Do not feed real confidential data from an Internet-hosted page; its scripts can read inputs and outputs. A module launch request does not transfer documents or grant export. Run `node --test` and real HTTPS browser tests before activation.
